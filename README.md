@@ -112,8 +112,17 @@ redirected back to the referrer (or the home page).
 
 ## Asset loading
 
-The built app's scripts and styles are enqueued from `app/build/asset-manifest.json`
-(`enqueue_mandala_manifest`): `main.css`, `runtime-main.js`, `main.js`, and all hashed JS/CSS chunks.
+The plugin loads the built app from `app/build/`. It accepts two kinds of build, so either can be
+deployed without changing the plugin (`enqueue_mandala_manifest`):
+
+- **Vite** (app v2.0.0 and later): used when `app/build/.vite/manifest.json` exists. The plugin loads
+  the entry script and all of the app's CSS; the entry loads the other scripts itself. The `.vite`
+  folder is hidden, so make sure it is copied when deploying.
+- **Create React App** (app v1.x): used otherwise, from `app/build/asset-manifest.json`.
+
+When replacing one kind with the other, delete the old build's files (`rsync --delete`).
+
+For Create React App builds the plugin loads `main.css`, `runtime-main.js`, `main.js`, and all hashed JS/CSS chunks.
 The manifest file's modification time is used as the asset version string for cache-busting, and all
 `mandala-*` scripts are loaded with `async defer`. The plugin also enqueues external dependencies
 (Google Maps JS, Google Fonts, Font Awesome 5, Bootstrap 4) from CDNs, plus local
@@ -152,8 +161,6 @@ menus and titles. However, in refactoring the plugin, it made more sense to incl
 
 # Known issues / maintenance
 
-- **Version drift:** the plugin header and `$version` say `1.1.1`, but development is on the
-  `release/v1.2.0-rc` branch (and `MandalaTranslate` is `1.2.0`). Bump the header version on release.
 - **Hardcoded Google Maps API key:** `enqueue_scripts()` embeds a real Maps JS API key in source.
   Consider moving it to a setting/environment value and rotating the exposed key.
 - **Runtime CDN dependencies:** Font Awesome, Bootstrap, Google Fonts, and Google Maps are loaded from
