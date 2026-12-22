@@ -106,6 +106,8 @@ final class Mandala {
 		define('MANDALA_HOME', plugin_dir_path(__FILE__) );
 		define('MANDALA_APP_PATH', MANDALA_HOME . 'app/');
 		define('MANDALA_ASSET_MANIFEST', MANDALA_APP_PATH . 'build/asset-manifest.json');
+		// Written by Vite builds of the app; Create React App builds write the file above instead.
+		define('MANDALA_VITE_MANIFEST', MANDALA_APP_PATH . 'build/.vite/manifest.json');
 		define('MANDALA_INCLUDES', MANDALA_HOME . 'includes/');
 		define('MANDALA_ADMIN', MANDALA_HOME . 'admin/');
 		require_once(MANDALA_ADMIN . 'class-mandala-admin.php');  // Admin Class
@@ -147,6 +149,11 @@ final class Mandala {
 		add_filter( 'script_loader_tag', function ( $tag, $handle ) {
 			if ( ! preg_match( '/^mandala-/', $handle ) ) {
 				return $tag;
+			}
+			// Vite's entry is an ES module. Modules are deferred by default.
+			if ( $handle === 'mandala-main' && file_exists( MANDALA_VITE_MANIFEST ) ) {
+				$tag = preg_replace( '/(<script\b[^>]*?) type=([\'"])text\/javascript\2(?=[^>]* src=)/', '$1', $tag );
+				return preg_replace( '/<script(?=[^>]* src=)/', '<script type="module" crossorigin', $tag );
 			}
 			return str_replace( ' src', ' async defer src', $tag );
 		}, 10, 2 );
@@ -330,6 +337,10 @@ final class Mandala {
 	 */
 	public function enqueue_mandala_manifest() {
 		if (!is_admin()) {
+			if (file_exists(MANDALA_VITE_MANIFEST)) {
+				$this->enqueue_vite_manifest();
+				return;
+			}
 
 			$asset_manifest_raw = file_get_contents(MANDALA_ASSET_MANIFEST);
 			// error_log($asset_manifest_raw);
@@ -361,6 +372,80 @@ final class Mandala {
 				}
 			}
 		}
+	}
+
+	/**
+	 * Enqueues the app from a Vite build: the entry script plus all of the app's CSS. The
+	 * entry loads the other scripts itself.
+	 *
+	 * All CSS is loaded up front, as with Create React App builds, because some pages use
+	 * styles that belong to another page's chunk (Terms uses SubjectsInfo's). When the app
+	 * loads a chunk it also adds that chunk's CSS again, after the theme's, and some styles
+	 * need that to win over the theme. Vite skips CSS whose exact URL is already on the page,
+	 * so the "?ver=" on the CSS is what lets the second load happen.
+	 *
+	 * The entry's own files must not have a "?ver=". Its CSS includes Bootstrap's resets, which
+	 * would undo the theme's styles if loaded again. Its script would run twice, because other
+	 * chunks import it by its plain URL. File names already contain a content hash.
+	 */
+	private function enqueue_vite_manifest() {
+		$manifest = json_decode(file_get_contents(MANDALA_VITE_MANIFEST), true);
+		if (!is_array($manifest)) {
+			error_log('Mandala: could not read ' . MANDALA_VITE_MANIFEST);
+			return;
+		}
+
+		$entry_key = null;
+		foreach ($manifest as $key => $chunk) {
+			if (!empty($chunk['isEntry'])) {
+				$entry_key = $key;
+				break;
+			}
+		}
+		if ($entry_key === null) {
+			error_log('Mandala: no entry found in ' . MANDALA_VITE_MANIFEST);
+			return;
+		}
+
+		// Static imports first, then the chunk itself, then the chunks it loads on demand.
+		$css = array();
+		$seen = array();
+		$collect = function ($key) use (&$collect, &$css, &$seen, $manifest) {
+			if (isset($seen[$key]) || !isset($manifest[$key])) {
+				return;
+			}
+			$seen[$key] = true;
+			foreach ($manifest[$key]['imports'] ?? array() as $import) {
+				$collect($import);
+			}
+			foreach ($manifest[$key]['css'] ?? array() as $file) {
+				$css[$file] = true;
+			}
+			foreach ($manifest[$key]['dynamicImports'] ?? array() as $import) {
+				$collect($import);
+			}
+		};
+		// The sidebar's CSS goes right after the entry's: the page CSS overrides parts of it.
+		foreach (array($entry_key, 'src/main/RightSideBar.js') as $key) {
+			foreach ($manifest[$key]['css'] ?? array() as $file) {
+				$css[$file] = true;
+			}
+		}
+		$collect($entry_key);
+
+		$base_url = plugins_url('app/build/', __FILE__);
+		$version = filemtime(MANDALA_VITE_MANIFEST);
+		$handle = 'mandala';
+		$deps = array();
+		$entry_css = $manifest[$entry_key]['css'] ?? array();
+		foreach (array_keys($css) as $i => $file) {
+			$name = $i === 0 ? $handle : $handle . '-' . $i;
+			$file_version = in_array($file, $entry_css, true) ? null : $version;
+			wp_enqueue_style($name, $base_url . $file, $deps, $file_version);
+			$deps = array($name);
+		}
+
+		wp_enqueue_script('mandala-main', $base_url . $manifest[$entry_key]['file'], array(), null, true);
 	}
 
 	/**
